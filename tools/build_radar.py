@@ -5,6 +5,7 @@ Builds the rain-radar frames for Ombrio from open national radar composites:
   US       NOAA MRMS merged reflectivity composite (public domain), every 2 minutes: the lower 48
            states (with the Canadian radars near the border, so most of southern Canada), Alaska,
            Hawaii and the Caribbean (Puerto Rico)
+  Canada   Environment and Climate Change Canada national radar (Data Server End-use Licence), every 6 minutes
 
 Every frame is a 10-minute slot; each source gives the picture closest before the slot.
 
@@ -13,10 +14,12 @@ Output (in ./site):
   t/<UTC time>/{z}/{x}/{y}.png    transparent 256-px Web-Mercator tiles per frame, coloured by dBZ
                                   (tiles with no rain are left out: a missing tile means dry)
 """
+import concurrent.futures
 import datetime as dt
 import gzip
 import io
 import json
+import multiprocessing
 import os
 import re
 import sys
@@ -26,6 +29,7 @@ import urllib.request
 
 import numpy as np
 import rasterio
+import rasterio.coords
 from PIL import Image
 from rasterio.transform import from_origin
 from rasterio.warp import Resampling, reproject, transform_bounds
@@ -86,8 +90,10 @@ class Opera:
                 out[t.replace(tzinfo=dt.timezone.utc)] = f"{self.bucket}/{k}"
         return out
 
-    def read(self, url):
-        raw = urllib.request.urlopen(url, timeout=120).read()
+    def fetch(self, url):
+        return urllib.request.urlopen(url, timeout=120).read()
+
+    def read(self, raw):
         with rasterio.MemoryFile(raw) as mem, mem.open() as src:
             band = src.read(1)
             dbz = np.where(band < -1e5, NO_DATA, np.where(np.isnan(band), DRY, band)).astype(np.float32)
@@ -110,8 +116,11 @@ class Mrms:
                 out[t.replace(tzinfo=dt.timezone.utc)] = f"{self.bucket}/{k}"
         return out
 
-    def read(self, url):
-        raw = gzip.decompress(urllib.request.urlopen(url, timeout=120).read())
+    def fetch(self, url):
+        return urllib.request.urlopen(url, timeout=120).read()
+
+    def read(self, raw):
+        raw = gzip.decompress(raw)
         with tempfile.NamedTemporaryFile(suffix=".grib2") as f:  # GDAL's GRIB driver wants a real file
             f.write(raw)
             f.flush()
@@ -121,7 +130,69 @@ class Mrms:
                 return dbz, src.transform, "EPSG:4326", src.bounds
 
 
-SOURCES = [Opera(), Mrms("CONUS"), Mrms("ALASKA"), Mrms("HAWAII"), Mrms("CARIB")]
+class Eccc:
+    """Environment and Climate Change Canada national radar (1 km, every 6 minutes), from the GeoMet
+    map service. It only gives pictures, coloured in 14 rain-rate classes, so each colour is turned
+    back into reflectivity (Marshall-Palmer, Z = 200 R^1.6, at the class's middle rain rate).
+    A second layer gives the radars' coverage."""
+    name = "ECCC"
+    wms = "https://geo.weather.gc.ca/geomet?service=WMS&version=1.3.0"
+    # tiles at ZMAX that hold Canada: 146 W to 50 W, 41 N to 70 N
+    grid = (6, 14, 17, 10)
+    # class colour -> rain rate class (mm/h), lowest first
+    classes = [((153, 204, 255), 0.1, 1), ((0, 153, 255), 1, 2), ((0, 255, 102), 2, 4), ((0, 204, 0), 4, 8),
+               ((0, 153, 0), 8, 12), ((0, 102, 0), 12, 16), ((255, 255, 0), 16, 24), ((255, 204, 0), 24, 32),
+               ((255, 153, 0), 32, 50), ((255, 102, 0), 50, 64), ((255, 0, 0), 64, 100), ((255, 0, 153), 100, 125),
+               ((153, 51, 204), 125, 200), ((102, 0, 153), 200, 312)]
+
+    def __init__(self):
+        self.coverage = None
+
+    def list(self, now):
+        xml = urllib.request.urlopen(f"{self.wms}&request=GetCapabilities&layer=RADAR_1KM_RRAI", timeout=60).read().decode()
+        m = re.search(r'<Dimension name="time"[^>]*>([^/<]+)/([^/<]+)/PT(\d+)M</Dimension>', xml)
+        if not m:
+            return {}
+        start, end = (dt.datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc) for v in m.group(1, 2))
+        out, t = {}, start
+        while t <= end:
+            out[t] = f"{t:%Y-%m-%dT%H:%M:%SZ}"
+            t += dt.timedelta(minutes=int(m.group(3)))
+        return out
+
+    def _get(self, layer, style, extra=""):
+        tx0, ty0, nx, ny = self.grid
+        size = 256 * PX
+        bbox = f"{-HALF + tx0 * size},{HALF - (ty0 + ny) * size},{-HALF + (tx0 + nx) * size},{HALF - ty0 * size}"
+        url = (f"{self.wms}&request=GetMap&layers={layer}&styles={style}&crs=EPSG:3857&bbox={bbox}"
+               f"&width={nx * 256}&height={ny * 256}&format=image/png&transparent=true{extra}")
+        raw = urllib.request.urlopen(url, timeout=120).read()
+        return np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"))
+
+    def fetch(self, when):
+        return self._get("RADAR_1KM_RRAI", "Radar-Rain_Dis-14colors", f"&time={when}")
+
+    def prepare(self):
+        # the inverse coverage layer is half-transparent grey where no radar sees
+        self.coverage = self._get("RADAR_COVERAGE_RRAI.INV", "")[:, :, 3] < 64
+
+    def read(self, img):
+        if self.coverage is None:
+            self.prepare()
+        rgb, alpha = img[:, :, :3].astype(np.int32), img[:, :, 3]
+        dbz = np.where(self.coverage, DRY, NO_DATA).astype(np.float32)
+        for colour, lo, hi in self.classes:
+            near = (np.abs(rgb - np.array(colour)).sum(axis=2) <= 24) & (alpha > 128)
+            dbz[near] = 10 * np.log10(200 * (lo * hi) ** 0.8)
+        tx0, ty0, nx, ny = self.grid
+        transform = from_origin(-HALF + tx0 * 256 * PX, HALF - ty0 * 256 * PX, PX, PX)
+        # bounds a metre inside the grid, so the grid comes out the same
+        bounds = rasterio.coords.BoundingBox(-HALF + tx0 * 256 * PX + 1, HALF - (ty0 + ny) * 256 * PX + 1,
+                                             -HALF + (tx0 + nx) * 256 * PX - 1, HALF - ty0 * 256 * PX - 1)
+        return dbz, transform, "EPSG:3857", bounds
+
+
+SOURCES = [Opera(), Mrms("CONUS"), Mrms("ALASKA"), Mrms("HAWAII"), Mrms("CARIB"), Eccc()]
 
 
 def tile_png(idx, pal):
@@ -181,6 +252,37 @@ def cut_tiles(idx, grid, tiles):
                 tiles[key] = np.maximum(tiles[key], tile) if key in tiles else tile
 
 
+RAWS = {}
+
+
+def build_slot(t):
+    """Makes one frame's tiles from every source's picture for slot t (runs in a worker process)."""
+    pal = palette()
+    tiles, used, seen_by, grids = {}, [], {}, {}
+    for s in SOURCES:
+        raw = RAWS.get((t, s.name))
+        if raw is None:
+            continue
+        try:
+            dbz, transform, crs, bounds = s.read(raw)
+        except Exception as e:  # one broken file must not stop the others
+            print(s.name, t, "failed:", e, file=sys.stderr)
+            continue
+        grids[s.name] = grid_for(bounds, crs)
+        out = to_mercator(dbz, transform, crs, grids[s.name])
+        seen = out > (NO_DATA + DRY) / 2
+        seen_by[s.name] = (np.packbits(seen), seen.shape)
+        idx = np.where(out < MIN_DBZ, 0, 1 + np.clip((out - MIN_DBZ) / (70 - MIN_DBZ) * 254, 0, 254)).astype(np.uint8)
+        cut_tiles(idx, grids[s.name], tiles)
+        used.append(s.name)
+    stamp = f"{t:%Y%m%dT%H%M}"
+    for (z, x, y), tile in tiles.items():
+        os.makedirs(f"{OUT}/t/{stamp}/{z}/{x}", exist_ok=True)
+        with open(f"{OUT}/t/{stamp}/{z}/{x}/{y}.png", "wb") as fh:
+            fh.write(tile_png(tile, pal))
+    return t, used, len(tiles), seen_by, grids
+
+
 def main():
     now = dt.datetime.now(dt.timezone.utc)
     avail = {s.name: s.list(now) for s in SOURCES}
@@ -196,40 +298,47 @@ def main():
     last = last.replace(minute=last.minute - last.minute % 5, second=0, microsecond=0)
     slots = [last - dt.timedelta(minutes=STEP_MIN * i) for i in range(HISTORY_MIN // STEP_MIN, -1, -1)]
 
-    pal = palette()
+    # pick each source's picture for each slot, then download them all at once
+    picks = {}
+    for t in slots:
+        for s in SOURCES:
+            near = [u for u in avail[s.name] if t - dt.timedelta(minutes=6) <= u <= t]
+            if near:
+                picks[(t, s.name)] = avail[s.name][max(near)]
+    by_name = {s.name: s for s in SOURCES}
+
+    def get(item):
+        (t, name), key = item
+        try:
+            return (t, name), by_name[name].fetch(key)
+        except Exception as e:  # one missing file must not stop the others
+            print(name, t, "download failed:", e, file=sys.stderr)
+            return (t, name), None
+
+    with concurrent.futures.ThreadPoolExecutor(12) as pool:
+        raws = dict(pool.map(get, picks.items()))
+
+    global RAWS
+    RAWS = raws
+    for s in SOURCES:  # one-off downloads, before the work is shared out
+        try:
+            getattr(s, "prepare", lambda: None)()
+        except Exception as e:
+            print(s.name, "prepare failed:", e, file=sys.stderr)
+    # one process per slot (the reprojection and tile cutting use the processor, not the network)
     grids, covered = {}, {}
     frames, files = [], 0
-    for t in slots:
-        tiles, used = {}, []
-        for s in SOURCES:
-            # the newest picture at or before the slot, at most 6 minutes old
-            near = [u for u in avail[s.name] if t - dt.timedelta(minutes=6) <= u <= t]
-            if not near:
-                continue
-            pic = max(near)
-            try:
-                dbz, transform, crs, bounds = s.read(avail[s.name][pic])
-            except Exception as e:  # one broken file must not stop the others
-                print(s.name, pic, "failed:", e, file=sys.stderr)
-                continue
-            if s.name not in grids:
-                grids[s.name] = grid_for(bounds, crs)
-                print(s.name, "bounds", [round(b, 2) for b in bounds], "grid", grids[s.name], file=sys.stderr)
-            out = to_mercator(dbz, transform, crs, grids[s.name])
-            seen = out > (NO_DATA + DRY) / 2
-            covered[s.name] = seen if s.name not in covered else covered[s.name] | seen
-            idx = np.where(out < MIN_DBZ, 0, 1 + np.clip((out - MIN_DBZ) / (70 - MIN_DBZ) * 254, 0, 254)).astype(np.uint8)
-            cut_tiles(idx, grids[s.name], tiles)
-            used.append(s.name)
-        stamp = f"{t:%Y%m%dT%H%M}"
-        for (z, x, y), tile in tiles.items():
-            os.makedirs(f"{OUT}/t/{stamp}/{z}/{x}", exist_ok=True)
-            with open(f"{OUT}/t/{stamp}/{z}/{x}/{y}.png", "wb") as fh:
-                fh.write(tile_png(tile, pal))
-        files += len(tiles)
-        if used:
-            frames.append({"t": int(t.timestamp() * 1000), "id": stamp})
-        print(stamp, "+".join(used) or "nothing", len(tiles), "tiles", file=sys.stderr)
+    with concurrent.futures.ProcessPoolExecutor(os.cpu_count(), mp_context=multiprocessing.get_context("fork")) as pool:
+        for t, used, n, seen_by, grids_by in pool.map(build_slot, slots):
+            grids.update(grids_by)
+            for name, (packed, shape) in seen_by.items():
+                seen = np.unpackbits(packed, count=shape[0] * shape[1]).reshape(shape).astype(bool)
+                covered[name] = seen if name not in covered else covered[name] | seen
+            files += n
+            stamp = f"{t:%Y%m%dT%H%M}"
+            if used:
+                frames.append({"t": int(t.timestamp() * 1000), "id": stamp})
+            print(stamp, "+".join(used) or "nothing", n, "tiles", file=sys.stderr)
 
     # coverage grid over all regions: one character per CELL x CELL block of ZMAX pixels, "1" where radar sees
     gx0 = min(g[0] for g in grids.values()) * 256
@@ -253,7 +362,7 @@ def main():
         "frames": frames,
         "coverage": {"zoom": ZMAX, "x0": int(gx0), "y0": int(gy0), "cell": CELL,
                      "rows": ["".join("1" if c >= 0.3 else "0" for c in row) for row in cov]},
-        "credit": "EUMETNET OPERA radar composite (CC BY 4.0), modified; NOAA MRMS",
+        "credit": "EUMETNET OPERA radar composite (CC BY 4.0), modified; NOAA MRMS; Environment and Climate Change Canada",
     }
     with open(f"{OUT}/index.json", "w") as f:
         json.dump(index, f, separators=(",", ":"))

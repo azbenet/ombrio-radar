@@ -1,6 +1,6 @@
 # ombrio-radar
 
-Rain-radar frames for the Ombrio weather app, rebuilt every 10 minutes by GitHub Actions
+Rain-radar frames for the Ombrio weather app, rebuilt every 5 minutes by GitHub Actions
 and served from GitHub Pages:
 
 - `index.json` – frame list (`t` = UTC time in ms, `id`), tile URL pattern, zoom range, a coarse coverage grid and `credit`
@@ -12,6 +12,10 @@ and served from GitHub Pages:
 **United States, southern Canada, Alaska, Hawaii, Caribbean:** NOAA/NSSL **Multi-Radar Multi-Sensor (MRMS)**
 merged reflectivity composite, from the NOAA Open Data Dissemination program (public domain).
 The CONUS composite includes Canadian radars near the border.
+
+**Canada:** Data Source: **Environment and Climate Change Canada** – national radar composite (precipitation rate,
+from the MSC GeoMet service), under the Environment and Climate Change Canada Data Servers End-use Licence.
+The rain-rate colours are turned back into reflectivity for our own colour scale.
 
 **Europe:** Contains data from the **EUMETNET OPERA** radar composite (maximum reflectivity, DBZH),
 licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
