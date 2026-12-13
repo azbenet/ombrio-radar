@@ -3,8 +3,9 @@
 Rain-radar frames for the Ombrio weather app, rebuilt every 10 minutes by GitHub Actions
 and served from GitHub Pages:
 
-- `index.json` – frame list (`t` = UTC time in ms, `url`), image `bounds` (west, south, east, north) and `credit`
-- `f/<YYYYMMDDTHHMM>.png` – one transparent Web-Mercator PNG per frame (the last 2 hours, every 10 minutes)
+- `index.json` – frame list (`t` = UTC time in ms, `id`), tile URL pattern, zoom range, a coarse coverage grid and `credit`
+- `t/<YYYYMMDDTHHMM>/{z}/{x}/{y}.png` – transparent 256-px Web-Mercator tiles, zoom 2–6, the last 2 hours every 10 minutes
+  (tiles without rain are left out: a missing tile means dry or no coverage)
 
 ## Data source and licence
 
