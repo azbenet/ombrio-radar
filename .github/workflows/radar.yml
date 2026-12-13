@@ -2,7 +2,7 @@ name: radar
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -48,12 +48,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/radar.yml/enable" || true
       # GitHub's schedule can be late by an hour or more, so each run also queues the next one
-      # 10 minutes after it started (runs that pile up are dropped by the concurrency group).
+      # 5 minutes after it started (runs that pile up are dropped by the concurrency group).
       - name: Queue the next run
         if: always() && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          wait=$(( 600 - ($(date +%s) - STARTED) ))
+          wait=$(( 300 - ($(date +%s) - STARTED) ))
           if [ "$wait" -gt 0 ]; then sleep "$wait"; fi
           gh workflow run radar.yml --repo "${{ github.repository }}" --ref main

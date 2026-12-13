@@ -192,7 +192,8 @@ def main():
     # newest 10-minute slot that the sources that are working have reached
     working = [t for t in newest if now - t < dt.timedelta(hours=1)] or newest
     last = min(working)
-    last = last.replace(minute=last.minute - last.minute % STEP_MIN, second=0, microsecond=0)
+    # rounded down to 5 minutes (the job runs every 5 minutes); the frames are 10 minutes apart from there
+    last = last.replace(minute=last.minute - last.minute % 5, second=0, microsecond=0)
     slots = [last - dt.timedelta(minutes=STEP_MIN * i) for i in range(HISTORY_MIN // STEP_MIN, -1, -1)]
 
     pal = palette()
