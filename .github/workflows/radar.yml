@@ -42,6 +42,16 @@ jobs:
           path: site
       - id: deploy
         uses: actions/deploy-pages@v4
+      # Pages has once reported deployments as successful while still serving day-old files.
+      # Check what the public site really serves, and turn the run red (GitHub sends an email)
+      # when the live radar is more than 45 minutes old.
+      - name: Check the live site is fresh
+        run: |
+          sleep 60
+          gen=$(curl -fsS "${{ steps.deploy.outputs.page_url }}index.json?nocache=$(date +%s)" | python -c "import sys,json; print(json.load(sys.stdin)['generated'] // 1000)")
+          age=$(( $(date +%s) - gen ))
+          echo "Live radar index is $(( age / 60 )) minutes old"
+          if [ "$age" -gt 2700 ]; then echo "::error::The public radar is $(( age / 60 )) minutes old although the deployment succeeded"; exit 1; fi
       - name: Keep the schedule alive
         if: always()
         env:
