@@ -285,7 +285,14 @@ def build_slot(t):
 
 def main():
     now = dt.datetime.now(dt.timezone.utc)
-    avail = {s.name: s.list(now) for s in SOURCES}
+    def listing(s):
+        try:
+            return s.list(now)
+        except Exception as e:  # one service that is down or slow must not stop the others
+            print(s.name, "list failed:", e, file=sys.stderr)
+            return {}
+
+    avail = {s.name: listing(s) for s in SOURCES}
     for s in SOURCES:
         print(s.name, len(avail[s.name]), "pictures, newest", max(avail[s.name], default=None), file=sys.stderr)
     newest = [max(a) for a in avail.values() if a]
