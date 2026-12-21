@@ -78,26 +78,59 @@ def s3_keys(bucket, prefix, pattern):
 
 
 class Opera:
-    """EUMETNET OPERA: GeoTIFF, nodata -9.999e6 = no coverage, NaN = no echo."""
+    """EUMETNET OPERA: GeoTIFF (nodata -9.999e6 = no coverage, NaN = no echo), or the same picture as
+    ODIM HDF5 when no GeoTIFF is published for that time (nodata = no coverage, undetect = no echo)."""
     name = "OPERA"
     bucket = "https://s3.r1.cloud.eumetsat.int/openradar-24h"
 
     def list(self, now):
         out = {}
         for day in (now - dt.timedelta(days=1), now):
-            for k in s3_keys(self.bucket, f"{day:%Y/%m/%d}/OPERA/COMP/", r"@DBZH\.tiff"):
+            for k in s3_keys(self.bucket, f"{day:%Y/%m/%d}/OPERA/COMP/", r"@DBZH\.(?:tiff|h5)"):
                 t = dt.datetime.strptime(re.search(r"@(\d{8}T\d{4})@", k).group(1), "%Y%m%dT%H%M")
-                out[t.replace(tzinfo=dt.timezone.utc)] = f"{self.bucket}/{k}"
+                t = t.replace(tzinfo=dt.timezone.utc)
+                if t not in out or k.endswith(".tiff"):  # the GeoTIFF when both exist
+                    out[t] = f"{self.bucket}/{k}"
         return out
 
     def fetch(self, url):
         return urllib.request.urlopen(url, timeout=120).read()
 
     def read(self, raw):
+        if raw[:4] == b"\x89HDF":
+            return self.read_odim(raw)
         with rasterio.MemoryFile(raw) as mem, mem.open() as src:
             band = src.read(1)
             dbz = np.where(band < -1e5, NO_DATA, np.where(np.isnan(band), DRY, band)).astype(np.float32)
             return dbz, src.transform, src.crs, src.bounds
+
+    @staticmethod
+    def read_odim(raw):
+        import h5py
+        from rasterio.crs import CRS
+        from rasterio.warp import transform as warp_points
+        def text(v):
+            return v.decode() if isinstance(v, bytes) else str(v)
+        with h5py.File(io.BytesIO(raw), "r") as f:
+            where = dict(f["where"].attrs)
+            what = dict(f["dataset1/data1/what"].attrs)
+            data = f["dataset1/data1/data"][:]
+        crs = CRS.from_proj4(text(where["projdef"]))
+        (x0,), (y0,) = warp_points("EPSG:4326", crs, [float(where["UL_lon"])], [float(where["UL_lat"])])
+        dx, dy = float(where["xscale"]), float(where["yscale"])
+        x0, y0 = round(x0 / dx) * dx, round(y0 / dy) * dy   # the corner sits on the grid, up to rounding
+        gain, offset = float(what.get("gain", 1.0)), float(what.get("offset", 0.0))
+        nodata, undetect = what.get("nodata"), what.get("undetect")
+        dbz = (data * gain + offset).astype(np.float32)
+        if undetect is not None:
+            dbz[data == undetect] = DRY
+        if nodata is not None:
+            dbz[data == nodata] = NO_DATA
+        dbz[~np.isfinite(dbz)] = DRY
+        h, w = data.shape
+        transform = from_origin(x0, y0, dx, dy)
+        bounds = rasterio.coords.BoundingBox(x0, y0 - h * dy, x0 + w * dx, y0)
+        return dbz, transform, crs, bounds
 
 
 class Mrms:
@@ -347,19 +380,46 @@ def main():
                 frames.append({"t": int(t.timestamp() * 1000), "id": stamp})
             print(stamp, "+".join(used) or "nothing", n, "tiles", file=sys.stderr)
 
-    # coverage grid over all regions: one character per CELL x CELL block of ZMAX pixels, "1" where radar sees
+    # A source with no picture in these two hours (its service is down) but one in the last two days:
+    # its area goes in a separate "paused" grid, so the app can say "temporarily unavailable" there
+    # instead of "not covered". The main coverage grid keeps only what the frames really show.
+    paused, paused_since = {}, {}
+    for s in SOURCES:
+        if s.name in covered or not avail[s.name]:
+            continue
+        newest = max(avail[s.name])
+        if now - newest > dt.timedelta(hours=48):
+            continue
+        try:
+            dbz, transform, crs, bounds = s.read(s.fetch(avail[s.name][newest]))
+            grids[s.name] = grid_for(bounds, crs)
+            paused[s.name] = to_mercator(dbz, transform, crs, grids[s.name]) > (NO_DATA + DRY) / 2
+            paused_since[s.name] = int(newest.timestamp() * 1000)
+            print(s.name, "paused since", newest, file=sys.stderr)
+        except Exception as e:
+            print(s.name, "paused coverage failed:", e, file=sys.stderr)
+
+    # coverage grids over all regions: one character per CELL x CELL block of ZMAX pixels, "1" where radar sees
     gx0 = min(g[0] for g in grids.values()) * 256
     gy0 = min(g[1] for g in grids.values()) * 256
     gx1 = max((g[0] + g[2]) for g in grids.values()) * 256
     gy1 = max((g[1] + g[3]) for g in grids.values()) * 256
     gx0, gy0 = gx0 - gx0 % CELL, gy0 - gy0 % CELL
-    cov = np.zeros(((gy1 - gy0 + CELL - 1) // CELL, (gx1 - gx0 + CELL - 1) // CELL))
-    for name, seen in covered.items():
-        tx0, ty0, _, _ = grids[name]
-        h, w = seen.shape
-        frac = seen[: h - h % CELL, : w - w % CELL].reshape(h // CELL, CELL, w // CELL, CELL).mean(axis=(1, 3))
-        r, c = (ty0 * 256 - gy0) // CELL, (tx0 * 256 - gx0) // CELL
-        cov[r:r + frac.shape[0], c:c + frac.shape[1]] = np.maximum(cov[r:r + frac.shape[0], c:c + frac.shape[1]], frac)
+
+    def cell_grid(masks):
+        cov = np.zeros(((gy1 - gy0 + CELL - 1) // CELL, (gx1 - gx0 + CELL - 1) // CELL))
+        for name, seen in masks.items():
+            tx0, ty0, _, _ = grids[name]
+            h, w = seen.shape
+            frac = seen[: h - h % CELL, : w - w % CELL].reshape(h // CELL, CELL, w // CELL, CELL).mean(axis=(1, 3))
+            r, c = (ty0 * 256 - gy0) // CELL, (tx0 * 256 - gx0) // CELL
+            cov[r:r + frac.shape[0], c:c + frac.shape[1]] = np.maximum(cov[r:r + frac.shape[0], c:c + frac.shape[1]], frac)
+        return cov >= 0.3
+
+    live = cell_grid(covered)
+    down = cell_grid(paused) & ~live
+    def rows(grid):
+        return ["".join("1" if c else "0" for c in row) for row in grid]
     index = {
         "generated": int(now.timestamp() * 1000),
         "stepMinutes": STEP_MIN,
@@ -367,8 +427,10 @@ def main():
         "minZoom": ZMIN,
         "maxZoom": ZMAX,
         "frames": frames,
-        "coverage": {"zoom": ZMAX, "x0": int(gx0), "y0": int(gy0), "cell": CELL,
-                     "rows": ["".join("1" if c >= 0.3 else "0" for c in row) for row in cov]},
+        "coverage": {"zoom": ZMAX, "x0": int(gx0), "y0": int(gy0), "cell": CELL, "rows": rows(live)},
+        # same layout as coverage: areas whose radar service is down for now (empty when all work)
+        "paused": {"zoom": ZMAX, "x0": int(gx0), "y0": int(gy0), "cell": CELL, "rows": rows(down) if down.any() else [],
+                   "since": paused_since},
         "credit": "EUMETNET OPERA radar composite (CC BY 4.0), modified; NOAA MRMS; Environment and Climate Change Canada",
     }
     with open(f"{OUT}/index.json", "w") as f:
