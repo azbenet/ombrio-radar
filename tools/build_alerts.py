@@ -172,15 +172,24 @@ def parse_cap(body, url, language):
 
 
 def build_cap(feed_url, language, previous, now_ms, rewrite=lambda u: u):
-    rss = ET.fromstring(get(feed_url))
+    raw = get(feed_url)
     urls = []
-    for item in rss.iter():
-        if local(item.tag) == "item":
-            link = text(item, "link")
-            if not link.endswith(".xml") and "/cap/" not in link and text(item, "guid"):
-                link = text(item, "guid")
-            if link and link not in urls:
+    try:
+        rss = ET.fromstring(raw)
+        for item in rss.iter():
+            if local(item.tag) == "item":
+                link = text(item, "link")
+                if not link.endswith(".xml") and "/cap/" not in link and text(item, "guid"):
+                    link = text(item, "guid")
+                if link and rewrite(link) not in urls:
+                    urls.append(rewrite(link))
+    except ET.ParseError:
+        # SMN sometimes answers with an HTML page of the same list ("Ver XML CAP" links)
+        for link in re.findall(r"""https?://[^"'<>\s]+?\.xml""", decode(raw)):
+            if "/CAP/" in link.upper() and rewrite(link) not in urls:
                 urls.append(rewrite(link))
+        if not urls:
+            raise
     known = {a["url"]: a for a in previous.get("all", [])}
 
     def one(u):
