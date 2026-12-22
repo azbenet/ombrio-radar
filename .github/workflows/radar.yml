@@ -37,6 +37,12 @@ jobs:
           python tools/build_radar.py site
           touch site/.nojekyll
           cp README.md site/README.md
+      # Official warnings of Japan, Argentina and Thailand (alerts/<cc>.json), rebuilt every 10 minutes.
+      # A failure here must never stop the radar: each country keeps its previous file.
+      - name: Build warnings
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python tools/build_alerts.py site https://azbenet.github.io/ombrio-radar
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
