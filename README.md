@@ -6,7 +6,7 @@ and served from GitHub Pages:
 - `index.json` – frame list (`t` = UTC time in ms, `id`), tile URL pattern, zoom range, a coarse coverage grid, a `paused` grid in the same layout (areas whose radar service is down for now, with `since` = last picture per source; `rows` is empty when all work) and `credit`
 - `t/<YYYYMMDDTHHMM>/{z}/{x}/{y}.png` – transparent 256-px Web-Mercator tiles, zoom 2–6, the last 2 hours every 10 minutes
   (tiles without rain are left out: a missing tile means dry or no coverage)
-- `alerts/<cc>.json` (`jp`, `ar`, `th`) – the official weather warnings in force in Japan, Argentina and Thailand,
+- `alerts/<cc>.json` (`jp`, `ar`, `nz`, `th`) – the official weather warnings in force in Japan, Argentina, New Zealand and Thailand,
   rebuilt every 10 minutes by `tools/build_alerts.py`: `generated` (ms), `source`, `license` and `alerts`, each with
   `id`, `sender`, `event`, `headline`, `description`, `instruction`, `severity` (`minor`…`extreme`), `onset`/`expires`/`sent`
   (ms or null) and either `polygons` (flat `[lat, lon, …]` rings, simplified to about 1 km) or, for Japan, `areas`
@@ -24,6 +24,9 @@ Edited by Ombrio: the warnings in force are gathered per municipality and re-enc
 Modified: outlines simplified, only the warnings in force kept.
 
 **Thailand:** **Thai Meteorological Department (TMD)** CAP alerts (public domain).
+
+**New Zealand:** **MetService** (Meteorological Service of New Zealand Limited) public CAP alerts,
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Outlines simplified; the warning text is passed on unmodified.
 
 ### Radar
 

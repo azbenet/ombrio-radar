@@ -1,4 +1,4 @@
-"""Official weather warnings of Japan, Argentina and Thailand, one small JSON file per country.
+"""Official weather warnings of Japan, Argentina, New Zealand and Thailand, one small JSON file per country.
 
 The national services publish their warnings as many separate files (Argentina: about 300 CAP
 files, Japan: one message per forecast office), too many for a phone. This script, run with the
@@ -12,6 +12,7 @@ Sources and terms:
   JMA website terms: free reuse, commercial included, naming JMA and saying the data was edited.
 - Argentina: Servicio Meteorológico Nacional (SMN) CAP feed, CC BY 4.0.
 - Thailand: Thai Meteorological Department (TMD) CAP feed, public domain.
+- New Zealand: MetService public CAP feed, CC BY 4.0 (warnings passed on unmodified, MetService named).
 
 Usage: python tools/build_alerts.py <out dir> [previous site URL]
 A country whose service fails keeps the previous file (the app ignores files older than 6 hours).
@@ -151,7 +152,9 @@ def parse_cap(body, url, language):
     polys = [p for ar in children(info, "area") for el in children(ar, "polygon") if (p := polygon(el.text or ""))]
     clean = lambda s: "" if s.strip(" -") == "" else s.strip()
     event, headline = text(info, "event"), text(info, "headline")
-    sev = severity(text(info, "severity"), event + " " + headline)
+    # colour ladders some services add as a parameter (MetService: ColourCode yellow/orange/red)
+    colours = [text(p, "value") for p in children(info, "parameter") if text(p, "valueName").lower() in ("colourcode", "colorcode", "awareness_level")]
+    sev = severity(text(info, "severity"), " ".join([event, headline, *colours]))
     areas = " · ".join(t for ar in children(info, "area") if (t := text(ar, "areaDesc")))
     return a | {
         "cancel": kind.lower() == "cancel",
@@ -174,6 +177,8 @@ def build_cap(feed_url, language, previous, now_ms, rewrite=lambda u: u):
     for item in rss.iter():
         if local(item.tag) == "item":
             link = text(item, "link")
+            if not link.endswith(".xml") and "/cap/" not in link and text(item, "guid"):
+                link = text(item, "guid")
             if link and link not in urls:
                 urls.append(rewrite(link))
     known = {a["url"]: a for a in previous.get("all", [])}
@@ -313,6 +318,11 @@ COUNTRIES = {
             rewrite=lambda u: re.sub(r"^http://(?:forms|www3|www)\.smn\.gob\.ar/", "https://ssl.smn.gob.ar/", u),
         ),
         "source": "Servicio Meteorológico Nacional (SMN), Argentina",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "nz": {
+        "build": lambda prev, now: build_cap("https://alerts.metservice.com/cap/rss", "en", prev, now),
+        "source": "MetService (Meteorological Service of New Zealand Limited)",
         "license": "https://creativecommons.org/licenses/by/4.0/",
     },
     "th": {
