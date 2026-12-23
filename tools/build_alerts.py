@@ -177,12 +177,17 @@ def build_cap(feed_url, language, previous, now_ms, rewrite=lambda u: u):
     try:
         rss = ET.fromstring(raw)
         for item in rss.iter():
-            if local(item.tag) == "item":
-                link = text(item, "link")
-                if not link.endswith(".xml") and "/cap/" not in link and text(item, "guid"):
-                    link = text(item, "guid")
-                if link and rewrite(link) not in urls:
-                    urls.append(rewrite(link))
+            if local(item.tag) == "item":  # RSS: <link>, or the <guid> when that is the CAP file
+                link, guid = text(item, "link"), text(item, "guid")
+                looks_cap = lambda u: u.startswith("http") and ("/cap" in u.lower() or u.endswith(".xml") or "/avisos/rss/" in u)
+                link = link if looks_cap(link) or not looks_cap(guid) else guid
+            elif local(item.tag) == "entry":  # Atom: the link to the CAP file
+                hrefs = [(l.get("type") or "", l.get("href") or "") for l in children(item, "link")]
+                link = next((h for t, h in hrefs if "cap" in t), next((h for t, h in hrefs if h.endswith(".xml")), ""))
+            else:
+                continue
+            if link and rewrite(link) not in urls:
+                urls.append(rewrite(link))
     except ET.ParseError:
         # SMN sometimes answers with an HTML page of the same list ("Ver XML CAP" links)
         for link in re.findall(r"""https?://[^"'<>\s]+?\.xml""", decode(raw)):
@@ -195,13 +200,19 @@ def build_cap(feed_url, language, previous, now_ms, rewrite=lambda u: u):
     def one(u):
         if u in known:
             return known[u]
-        try:
-            return parse_cap(get(u), u, language)
-        except Exception as e:
-            print("  ", u, "failed:", e, file=sys.stderr)
-            return None
+        for attempt in range(3):  # some servers (INMET) drop connections now and then
+            try:
+                return parse_cap(get(u), u, language)
+            except ET.ParseError as e:
+                print("  ", u, "failed:", e, file=sys.stderr)
+                return None
+            except Exception as e:
+                if attempt == 2:
+                    print("  ", u, "failed:", e, file=sys.stderr)
+                    return None
+                time.sleep(1 + attempt)
 
-    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
         parsed = [a for a in pool.map(one, urls) if a]
     replaced = {r for a in parsed for r in a.get("replaces", [])}
     alerts = []
@@ -333,6 +344,41 @@ COUNTRIES = {
         "build": lambda prev, now: build_cap("https://alerts.metservice.com/cap/rss", "en", prev, now),
         "source": "MetService (Meteorological Service of New Zealand Limited)",
         "license": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "mx": {
+        "build": lambda prev, now: build_cap("https://smn.conagua.gob.mx/tools/PHP/feedsmn/cap.php", "es", prev, now),
+        "source": "Servicio Meteorológico Nacional (SMN), CONAGUA, México",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "co": {
+        "build": lambda prev, now: build_cap("https://alertascap.ideam.gov.co/ospa/xml", "es", prev, now),
+        "source": "Instituto de Hidrología, Meteorología y Estudios Ambientales (IDEAM), Colombia",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "br": {
+        "build": lambda prev, now: build_cap("https://apiprevmet3.inmet.gov.br/avisos/rss", "pt", prev, now),
+        "source": "Instituto Nacional de Meteorologia (INMET), Brasil",
+        "license": "reproduction permitted with the source cited (INMET feed licence)",
+    },
+    "sa": {
+        "build": lambda prev, now: build_cap("https://www.ncm.gov.sa/en/cap-alerts", "en", prev, now),
+        "source": "National Center for Meteorology (NCM), Saudi Arabia",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "sa-ar": {
+        "build": lambda prev, now: build_cap("https://www.ncm.gov.sa/ar/cap-alerts", "ar", prev, now),
+        "source": "المركز الوطني للأرصاد (NCM)، المملكة العربية السعودية",
+        "license": "https://creativecommons.org/licenses/by/4.0/",
+    },
+    "id": {
+        "build": lambda prev, now: build_cap("https://www.bmkg.go.id/alerts/nowcast/en", "en", prev, now),
+        "source": "Sumber: BMKG (Badan Meteorologi, Klimatologi, dan Geofisika)",
+        "license": "public domain (feed); source to be cited as 'Sumber: BMKG'",
+    },
+    "id-id": {
+        "build": lambda prev, now: build_cap("https://www.bmkg.go.id/alerts/nowcast/id", "id", prev, now),
+        "source": "Sumber: BMKG (Badan Meteorologi, Klimatologi, dan Geofisika)",
+        "license": "public domain (feed); source to be cited as 'Sumber: BMKG'",
     },
     "th": {
         "build": lambda prev, now: build_cap("https://www.tmd.go.th/api/xml/CAP", "th", prev, now),
