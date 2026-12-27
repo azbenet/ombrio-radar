@@ -10,8 +10,9 @@ set -euo pipefail
 site=$1 repo=$2
 KEEP_MIN=165   # two hours of frames + the age that a list still in use can have
 tmp=$(mktemp -d)
-id=$(gh api "repos/$repo/actions/artifacts?name=github-pages&per_page=20" \
-  --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main")][0].id // empty')
+# the newest one: the API does not list them in order
+id=$(gh api "repos/$repo/actions/artifacts?name=github-pages&per_page=100" \
+  --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main")] | max_by(.created_at) | .id // empty')
 [ -n "$id" ] || { echo "no previous site"; exit 0; }
 gh api "repos/$repo/actions/artifacts/$id/zip" > "$tmp/site.zip"
 unzip -q "$tmp/site.zip" -d "$tmp"
