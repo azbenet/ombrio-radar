@@ -25,6 +25,7 @@ import numpy as np
 ZMIN, ZMAX = 2, 4       # a pixel at zoom 4 is a third of a model cell
 STEP = 3                # hours
 FIRST, LAST = 6, 42     # hours after the run: it is published about 7 hours late, the next one 6 hours later
+LOW, STEP_DBZ = 4., 1.   # about 0.06 mm/h; dBZ from one colour to the next
 # ECMWF's own replicas of its open data
 HOSTS = ["https://storage.googleapis.com/ecmwf-open-data", "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"]
 
@@ -85,9 +86,19 @@ def rain_until(run, hour):
         eccodes.codes_release(g)
 
 
+def colours():
+    """The radar's colours, 64 shades (enough, and half the size), with a soft edge: from nothing at LOW dBZ.
+    The tiles are shown two to four times enlarged, where a hard edge would show its points."""
+    from build_radar import STOPS
+    first = STOPS[0]
+    stops = [(LOW, (*first[1][:3], 0)), (first[0] + 1, first[1])] + STOPS[1:]
+    xs = [s[0] for s in stops]
+    rgba = [np.interp(LOW + np.arange(64) * STEP_DBZ, xs, [s[1][k] for s in stops]) for k in range(4)]
+    return np.stack(rgba, 1).round().astype(np.uint8)
+
+
 def cut(rate):
     """((z, x, y) -> 256 x 256 palette indexes) of the squares with rain; rate in mm/h."""
-    from build_radar import MIN_DBZ
     field = np.sqrt(np.concatenate([rate, rate[:, :1]], 1))   # the root gives rounder shapes between the points
     tiles = {}
     for z in range(ZMIN, ZMAX + 1):
@@ -100,8 +111,7 @@ def cut(rate):
         rows = field[y0] * (1 - fy) + field[y0 + 1] * fy
         r = (rows[:, x0] * (1 - fx) + rows[:, x0 + 1] * fx) ** 2
         dbz = 10 * np.log10(200 * np.maximum(r, 1e-6) ** 1.6)
-        idx = np.where(dbz < MIN_DBZ, 0, 1 + np.clip((dbz - MIN_DBZ) / (70 - MIN_DBZ) * 254, 0, 254)).astype(np.uint8)
-        idx = np.where(idx, (idx - 1) // 4 * 4 + 1, 0).astype(np.uint8)   # 64 shades are enough, and half the size
+        idx = np.clip(np.round((dbz - LOW) / STEP_DBZ), 0, 63).astype(np.uint8)
         for ty in range(2 ** z):
             for tx in range(2 ** z):
                 tile = idx[ty * 256:ty * 256 + 256, tx * 256:tx * 256 + 256]
@@ -111,7 +121,7 @@ def cut(rate):
 
 
 def build(run, out):
-    from build_radar import palette, tile_png
+    from build_radar import tile_png
     stamp = f"{run:%Y%m%d%H}"
     try:
         with open(f"{out}/forecast.json") as fh:
@@ -123,7 +133,7 @@ def build(run, out):
     hours = list(range(FIRST, LAST + 1, STEP))
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         total = dict(zip(hours, pool.map(lambda h: rain_until(run, h), hours)))
-    pal, frames = palette(), []
+    pal, frames = colours(), []
     for a, b in zip(hours, hours[1:]):
         rate = np.maximum(total[b] - total[a], 0) * 1000 / STEP
         wet = float((rate > .1).mean())
