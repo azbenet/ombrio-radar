@@ -6,6 +6,9 @@ and served from GitHub Pages:
 - `index.json` – frame list (`t` = UTC time in ms, `id`), tile URL pattern, zoom range, a coarse coverage grid, a `paused` grid in the same layout (areas whose radar service is down for now, with `since` = last picture per source; `rows` is empty when all work) and `credit`
 - `t/<YYYYMMDDTHHMM>/{z}/{x}/{y}.png` – transparent 256-px Web-Mercator tiles, zoom 2–6, the last 2 hours every 10 minutes
   (tiles without rain are left out: a missing tile means dry or no coverage)
+- `forecast.json` and `f/<run>_<hour>/{z}/{x}/{y}.png` – worldwide rain **forecast** (not radar), rebuilt every 6 hours by
+  `tools/build_forecast.py`: the same format and colours at zoom 2–4, each frame the mean of the 3 hours (`stepMinutes`)
+  that start at `t`
 - `alerts/<cc>.json` (`jp`, `ar`, `nz`, `th`) – the official weather warnings in force in Japan, Argentina, New Zealand and Thailand,
   rebuilt every 10 minutes by `tools/build_alerts.py`: `generated` (ms), `source`, `license` and `alerts`, each with
   `id`, `sender`, `event`, `headline`, `description`, `instruction`, `severity` (`minor`…`extreme`), `onset`/`expires`/`sent`
@@ -42,3 +45,11 @@ The rain-rate colours are turned back into reflectivity for our own colour scale
 licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 The data was **modified**: reprojected to Web-Mercator, resampled to about 3 km and coloured.
 EUMETNET and the national weather services give no guarantee for the data; it must not be used for safety-critical decisions.
+
+### Rain forecast
+
+**World:** Contains **ECMWF** open data: IFS forecast, total precipitation, © European Centre for Medium-Range Weather
+Forecasts (ECMWF), accessed via Google Cloud and Amazon Web Services, licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The data was **modified**: turned into 3-hour means, reprojected to Web-Mercator, interpolated and coloured.
+ECMWF accepts no liability for errors or omissions in the data, their availability, or any loss arising from their use.

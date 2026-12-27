@@ -45,6 +45,41 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/keep_previous.sh site "${{ github.repository }}"
+      # Worldwide rain forecast (forecast.json, f/). A new model run comes every 6 hours: it is built once
+      # and kept in the cache, which also holds the run before. Without it the radar goes out alone.
+      - name: Find the newest forecast run
+        id: run
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python tools/build_forecast.py newest >> "$GITHUB_OUTPUT"
+      - name: Take the built forecast
+        id: forecast
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@v4
+        with:
+          path: forecast
+          key: forecast-1-${{ steps.run.outputs.run || 'unknown' }}
+          restore-keys: forecast-1-
+      - name: Build the forecast
+        id: build_forecast
+        if: steps.run.outputs.run && steps.forecast.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          mkdir -p forecast
+          python tools/build_forecast.py "${{ steps.run.outputs.run }}" forecast
+      - name: Keep the built forecast
+        if: steps.build_forecast.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@v4
+        with:
+          path: forecast
+          key: forecast-1-${{ steps.run.outputs.run }}
+      - name: Add the forecast
+        continue-on-error: true
+        run: if [ -f forecast/forecast.json ]; then cp -r forecast/. site/; fi
       # Official warnings of Japan, Argentina and Thailand (alerts/<cc>.json), rebuilt every 10 minutes.
       # A failure here must never stop the radar: each country keeps its previous file.
       - name: Build warnings
