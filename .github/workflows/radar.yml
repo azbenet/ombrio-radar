@@ -45,7 +45,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/keep_previous.sh site "${{ github.repository }}"
-      # Worldwide rain forecast (forecast.json, f/). A new model run comes every 6 hours: it is built once
+      # Worldwide rain, temperature and wind forecast (forecast.json, f/). A new model run comes every 6 hours: it is built once
       # and kept in the cache, which also holds the run before. Without it the radar goes out alone.
       - name: Find the newest forecast run
         id: run
@@ -59,8 +59,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: forecast
-          key: forecast-2-${{ steps.run.outputs.run || 'unknown' }}
-          restore-keys: forecast-2-
+          key: forecast-3-${{ steps.run.outputs.run || 'unknown' }}
+          restore-keys: forecast-3-
       - name: Build the forecast
         id: build_forecast
         if: steps.run.outputs.run && steps.forecast.outputs.cache-hit != 'true'
@@ -76,7 +76,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: forecast
-          key: forecast-2-${{ steps.run.outputs.run }}
+          key: forecast-3-${{ steps.run.outputs.run }}
       - name: Add the forecast
         continue-on-error: true
         run: if [ -f forecast/forecast.json ]; then cp -r forecast/. site/; fi
